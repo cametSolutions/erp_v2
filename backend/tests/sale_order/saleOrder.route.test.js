@@ -11,6 +11,7 @@ import { Brand, Category, Subcategory } from "../../Model/ProductSubDetails.js";
 import SaleOrder from "../../Model/SaleOrder.js";
 import TransactionCounter from "../../Model/TransactionCounter.js";
 import User from "../../Model/UserSchema.js";
+import UserCompanyConfig from "../../Model/UserCompanyConfig.js";
 import VoucherSeries from "../../Model/VoucherSeriesSchema.js";
 import VoucherTimeline from "../../Model/VoucherTimeline.js";
 import { createTestCompany } from "../helpers/company.js";
@@ -46,7 +47,7 @@ async function createOwnedStaffUser({
   mobileNumber = "9111111111",
   password = "Password123",
 } = {}) {
-  return User.create({
+  const staff = await User.create({
     userName,
     email,
     mobileNumber,
@@ -54,6 +55,8 @@ async function createOwnedStaffUser({
     role: "staff",
     owner,
   });
+  await UserCompanyConfig.create({ userId: staff._id, companyId: baseContext.companyId });
+  return staff;
 }
 
 function buildPartySelection(party) {

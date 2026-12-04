@@ -5,7 +5,8 @@ import { resolveAdminOwnerId } from "../utils/authScope.js";
 export const listSubGroups = async (req, res) => {
   try {
     const owner = resolveAdminOwnerId(req);
-    const { cmp_id, accountGroup } = req.query;
+    const { accountGroup } = req.query;
+    const cmp_id = req.companyId;
 
     if (!cmp_id) {
       return res

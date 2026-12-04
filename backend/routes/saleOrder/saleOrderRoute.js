@@ -7,12 +7,7 @@ import { saleOrderCreateErrorResponse } from "../../utils/saleOrderCreateError.j
 
 const router = express.Router();
 
-// Create a new sale order.
-// Security chain:
-// 1) `protect` verifies JWT/session and attaches `req.user`
-// 2) `requireCompanyAccess` verifies user can operate on the selected company and sets `req.companyId`
-// 3) Controller delegates all business/database work to service layer
-// Limit the structured envelope to Create; other routes keep their current API shape.
+//Give the next checks a standard Sales Order error format.Then continue.
 function createErrorEnvelope(req, res, next) {
   req.saleOrderCreateErrorEnvelope = saleOrderCreateErrorResponse;
   next();

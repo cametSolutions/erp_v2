@@ -62,7 +62,8 @@ export async function getSaleByRequestId(req, res) {
       success: true,
       data: {
         exists: true,
-        transaction_type: "sale",
+        transaction_type: sale.sale_type === "van_sale" ? "van_sale" : "sale",
+        sale_type: sale.sale_type || "sale",
         request_id: sale.request_id,
         id: sale._id,
         voucher_number: sale.voucher_number,
@@ -89,8 +90,9 @@ export async function verifySaleByRequestId(req, res) {
       data: {
         outcome: result.outcome,
         exists: Boolean(sale),
-        transaction_type: "sale",
+        transaction_type: sale?.sale_type === "van_sale" ? "van_sale" : "sale",
         ...(sale ? {
+          sale_type: sale.sale_type || "sale",
           request_id: sale.request_id,
           id: sale._id,
           voucher_number: sale.voucher_number,

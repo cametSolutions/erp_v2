@@ -9,7 +9,7 @@ export const createDefaultVoucherSeries = async ({
     "saleOrder",
     "receipt",
     "sales",
-    // "vanSale",
+    "vanSale",
     // "purchase",
     // "creditNote",
     // "debitNote",

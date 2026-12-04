@@ -12,8 +12,7 @@ import { requireCompanyAccess } from "../../middleware/companyAccessMiddleware.j
 
 const router = express.Router();
 
-// Company and owner are server-derived. Removing client ownership fields before
-// shared access resolution prevents a forged body cmp_id from taking precedence.
+// Validate client company IDs before removing them; controllers use the authorized scope.
 const discardClientOwnership = (req, res, next) => {
   if (req.body && typeof req.body === "object") {
     delete req.body.cmp_id;
@@ -23,10 +22,10 @@ const discardClientOwnership = (req, res, next) => {
   next();
 };
 
-router.get("/", protect, discardClientOwnership, requireCompanyAccess, listTaxClassifications);
-router.get("/:id", protect, discardClientOwnership, requireCompanyAccess, getTaxClassificationById);
-router.post("/", protect, discardClientOwnership, requireCompanyAccess, createTaxClassification);
-router.put("/:id", protect, discardClientOwnership, requireCompanyAccess, updateTaxClassification);
-router.delete("/:id", protect, discardClientOwnership, requireCompanyAccess, deleteTaxClassification);
+router.get("/", protect, requireCompanyAccess, discardClientOwnership, listTaxClassifications);
+router.get("/:id", protect, requireCompanyAccess, discardClientOwnership, getTaxClassificationById);
+router.post("/", protect, requireCompanyAccess, discardClientOwnership, createTaxClassification);
+router.put("/:id", protect, requireCompanyAccess, discardClientOwnership, updateTaxClassification);
+router.delete("/:id", protect, requireCompanyAccess, discardClientOwnership, deleteTaxClassification);
 
 export default router;

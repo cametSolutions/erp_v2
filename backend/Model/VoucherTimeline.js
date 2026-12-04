@@ -15,6 +15,13 @@ const VoucherTimelineSchema = new Schema(
       required: true,
       trim: true,
     },
+    // Both Sale subtypes retain `voucher_type: sale`. This field is nullable
+    // for legacy timeline rows, which are treated as normal Sales when read.
+    sale_type: {
+      type: String,
+      enum: ["sale", "van_sale"],
+      default: null,
+    },
     voucher_id: {
       type: Schema.Types.ObjectId,
       required: true,

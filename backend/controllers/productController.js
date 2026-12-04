@@ -6,8 +6,9 @@ import Sale from "../Model/Sale.js";
 import SaleOrder from "../Model/SaleOrder.js";
 import { Brand, Category, Godown, Subcategory } from "../Model/ProductSubDetails.js";
 import { ManualProductInputError, prepareManualProductPayload } from "../services/manualProduct.service.js";
-import { resolveAdminOwnerId } from "../utils/companyScope.js";
-import { resolveCompanyScope } from "../utils/companyScope.js";
+import { resolveAssignedVanGodown } from "../services/vanSaleGodown.service.js";
+import { applyTransactionCreatorScope } from "../utils/authScope.js";
+import { requireResolvedCompanyAccess, resolveAdminOwnerId, resolveCompanyScope } from "../utils/companyScope.js";
 
 const PRODUCT_POPULATE = [
   { path: "brand", select: "brand brand_id" },
@@ -83,6 +84,53 @@ function toObjectId(value) {
   return new mongoose.Types.ObjectId(value);
 }
 
+function isVanSaleRequest(saleType) {
+  return String(saleType || "").toLowerCase() === "van_sale";
+}
+
+function filterProductsToGodown(products, godownId) {
+  return products.map((product) => ({
+    ...product,
+    GodownList: (product.GodownList || []).filter(
+      (row) => String(row.godown) === String(godownId),
+    ),
+  }));
+}
+
+async function resolveVanSaleProductGodown({ req, cmp_id, owner, saleId }) {
+  if (!saleId) {
+    return resolveAssignedVanGodown({ userId: req.user.id, cmpId: cmp_id, owner });
+  }
+
+  if (!mongoose.Types.ObjectId.isValid(saleId)) {
+    const error = new Error("Invalid Sale id");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // An edit can read only the original Godown of a Sale the caller may edit.
+  // The creator scope prevents staff from using another user's Sale ID to view
+  // historical Van inventory after an allocation reassignment.
+  const sale = await Sale.findOne(
+    applyTransactionCreatorScope(req, {
+      _id: saleId,
+      cmp_id,
+      sale_type: "van_sale",
+      status: "active",
+      "tally_ref.tally_status": { $ne: "accepted" },
+    }),
+  )
+    .select("godown_id")
+    .lean();
+  if (!sale?.godown_id) {
+    const error = new Error("Van Sale edit is not available");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  return sale.godown_id;
+}
+
 async function resolveMasterFilterId({
   value,
   Model,
@@ -154,6 +202,9 @@ export const listProducts = async (req, res) => {
       category = "",
       subcategory = "",
       for_sale = "false",
+      sale_type = "sale",
+      sale_id = "",
+      view = "",
     } = req.query;
 
     const pageNum = Number.parseInt(page, 10) || 1;
@@ -164,11 +215,25 @@ export const listProducts = async (req, res) => {
       Primary_user_id: owner,
       cmp_id,
     };
+    const vanSale = isVanSaleRequest(sale_type);
+    const vanGodownId = vanSale
+      ? await resolveVanSaleProductGodown({
+        req,
+        cmp_id,
+        owner,
+        saleId: sale_id,
+      })
+      : null;
 
     // The product-master list intentionally remains unfiltered. Sale callers opt
     // in so the condition is applied before pagination and counting.
     if (String(for_sale).toLowerCase() === "true") {
       filter["GodownList.0"] = { $exists: true };
+    }
+    if (vanGodownId) {
+      // The assigned Godown is server-derived. Never use a query Godown ID
+      // because it could expose inventory allocated to another van.
+      filter["GodownList.godown"] = vanGodownId;
     }
 
     const [brandId, categoryId, subcategoryId] = await Promise.all([
@@ -220,9 +285,27 @@ export const listProducts = async (req, res) => {
       ];
     }
 
+    const summary = view === "summary";
+    const productQuery = Product.find(filter);
+    if (summary) {
+      // Two IDs distinguish the single-row Sale shortcut from multiple rows.
+      // Full stock, tax, unit and pricing data is fetched when selected.
+      productQuery.select("_id product_name product_code product_source brand category base_unit");
+      if (String(for_sale).toLowerCase() === "true" && !vanSale) {
+        productQuery.select("GodownList").slice("GodownList", 2);
+      } else if (vanSale) {
+        productQuery.select("GodownList");
+      }
+      productQuery.populate([
+        { path: "brand", select: "brand" },
+        { path: "category", select: "category" },
+      ]);
+    } else {
+      productQuery.populate(PRODUCT_POPULATE);
+    }
+
     const [items, total] = await Promise.all([
-      Product.find(filter)
-        .populate(PRODUCT_POPULATE)
+      productQuery
         // Product lists and voucher pickers share this endpoint, so sorting
         // here keeps every paginated list consistently A–Z.
         .sort({ product_name: 1, _id: 1 })
@@ -233,7 +316,17 @@ export const listProducts = async (req, res) => {
       Product.countDocuments(filter),
     ]);
 
-    const enrichedItems = await enrichGodownNames(items, { owner, cmp_id });
+    const filteredItems = vanGodownId
+      ? filterProductsToGodown(items, vanGodownId)
+      : items;
+    const enrichedItems = summary
+      ? filteredItems.map((product) => ({
+          ...product,
+          ...(String(for_sale).toLowerCase() === "true" || vanSale
+            ? { GodownList: (product.GodownList || []).map((row) => ({ _id: row._id })) }
+            : {}),
+        }))
+      : await enrichGodownNames(filteredItems, { owner, cmp_id });
     const hasMore = skip + enrichedItems.length < total;
 
     return res.json({
@@ -309,13 +402,31 @@ export const getProductById = async (req, res) => {
       requireCompanyId: true,
     });
     const { id } = req.params;
+    const vanSale = isVanSaleRequest(req.query.sale_type);
+    const vanGodownId = vanSale
+      ? await resolveVanSaleProductGodown({
+        req,
+        cmp_id,
+        owner,
+        saleId: req.query.sale_id,
+      })
+      : null;
 
-    const product = await Product.findOne({
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: "Invalid product ID" });
+    }
+
+    const productFilter = {
       _id: id,
       Primary_user_id: owner,
-      cmp_id,
       is_deleted: { $ne: true },
-    })
+    };
+    if (vanGodownId) {
+      productFilter.cmp_id = cmp_id;
+      productFilter["GodownList.godown"] = vanGodownId;
+    }
+
+    const product = await Product.findOne(productFilter)
       .populate(PRODUCT_POPULATE)
       .lean();
 
@@ -323,7 +434,16 @@ export const getProductById = async (req, res) => {
       return res.status(404).json({ message: "Product not found" });
     }
 
-    const [enrichedProduct] = await enrichGodownNames([product], { owner, cmp_id });
+    // Check the product's stored company, not just the company requested by the client.
+    await requireResolvedCompanyAccess({ user: req.user, companyId: String(product.cmp_id) });
+    if (String(product.cmp_id) !== String(cmp_id)) {
+      return res.status(400).json({ message: "Product belongs to a different company" });
+    }
+
+    const visibleProducts = vanGodownId
+      ? filterProductsToGodown([product], vanGodownId)
+      : [product];
+    const [enrichedProduct] = await enrichGodownNames(visibleProducts, { owner, cmp_id: String(product.cmp_id) });
     return res.json(enrichedProduct);
   } catch (error) {
     console.error("getProductById error:", error);

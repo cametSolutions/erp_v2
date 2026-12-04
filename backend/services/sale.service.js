@@ -13,14 +13,16 @@ import PartyLedger from "../Model/PartyLedger.js";
 import PartyMonthlyBalance from "../Model/PartyMonthlyBalance.js";
 import Party from "../Model/partySchema.js";
 import PriceLevel from "../Model/PriceLevel.js";
+import { Godown } from "../Model/ProductSubDetails.js";
 import Receipt from "../Model/Receipt.js";
 import Product from "../Model/ProductSchema.js";
 import Sale from "../Model/Sale.js";
-import { applyTransactionCreatorScope } from "../utils/authScope.js";
+import { applyTransactionCreatorScope, isStaffUser } from "../utils/authScope.js";
 import {
   getInitialTransactionStatus,
 } from "./transactionState.service.js";
 import { issueVoucherIdentity } from "./voucherIdentity.service.js";
+import { resolveAssignedVanGodown } from "./vanSaleGodown.service.js";
 import {
   createVoucherTimelineEntry,
   updateVoucherTimelineEntry,
@@ -66,6 +68,12 @@ function normalizeRequestId(value) {
   return request_id;
 }
 
+function normalizeSaleType(value) {
+  if (value === undefined || value === null || value === "") return "sale";
+  if (value === "sale" || value === "van_sale") return value;
+  throw createSaleValidationError("sale_type must be sale or van_sale");
+}
+
 function isRequestIdDuplicateKeyError(error) {
   const duplicate = error?.writeErrors?.[0]?.err || error;
   if (duplicate?.code !== 11000) return false;
@@ -100,6 +108,8 @@ function buildSaleRequestFingerprint(input) {
     normalized,
     despatch_details,
     narration,
+    sale_type = "sale",
+    godown_id = null,
   } = input;
   // Preserve line order: it is part of the saved voucher and duplicates are valid.
   const canonicalSale = {
@@ -138,6 +148,12 @@ function buildSaleRequestFingerprint(input) {
     despatch_details,
     narration,
   };
+  // Existing normal-Sale fingerprints must stay byte-for-byte compatible with
+  // already committed requests. Van-only identity is therefore added only here.
+  if (sale_type === "van_sale") {
+    canonicalSale.sale_type = "van_sale";
+    canonicalSale.godown_id = canonicalObjectId(godown_id);
+  }
   return createHash("sha256").update(JSON.stringify(canonicalSale)).digest("hex");
 }
 
@@ -672,6 +688,28 @@ function salePartySnapshot(party) {
   };
 }
 
+function assertVanSaleEditAccess(sale) {
+  if (sale.sale_type !== "van_sale") return;
+
+  // Creator/company access is already enforced by the Sale query. A later Van
+  // reassignment must not redirect reversal or correction to a new Godown.
+  if (!sale.godown_id) {
+    throw createSaleValidationError("Van Sale is missing its original Van Godown");
+  }
+}
+
+function assertOriginalVanGodown(data, sale) {
+  if (sale.sale_type !== "van_sale") return;
+
+  const requestedGodownId = data.godownId ?? data.godown_id;
+  if (
+    requestedGodownId !== undefined &&
+    String(requestedGodownId) !== String(sale.godown_id)
+  ) {
+    throw createSaleValidationError("Van Sale document Godown cannot be changed");
+  }
+}
+
 /**
  * Reposts a pending Sale in-place.  The conditional Sale write below acts as
  * the transaction claim, so a concurrent edit cannot reverse the same set of
@@ -703,6 +741,8 @@ export async function updateSale(id, data = {}, req = {}) {
         error.statusCode = 409;
         throw error;
       }
+      assertVanSaleEditAccess(visibleSale);
+      assertOriginalVanGodown(data, visibleSale);
 
       // Claim this pending, active document before touching any posting.
       const sale = await Sale.findOneAndUpdate(
@@ -776,6 +816,16 @@ export async function updateSale(id, data = {}, req = {}) {
         normalized.items,
         { cmpId: cmp_id, session },
       );
+      if (
+        oldSale.sale_type === "van_sale" &&
+        resolvedItemMasters.some(
+          (item) => String(item.godown_id) !== String(oldSale.godown_id),
+        )
+      ) {
+        throw createSaleValidationError(
+          "Every Van Sale item must use the original Van Godown",
+        );
+      }
       const resolvedChargeMasters = await resolveSaleChargeMasters(
         normalized.additional_charges,
         { cmpId: cmp_id, session },
@@ -1011,6 +1061,10 @@ export async function createSale(data = {}, req = {}) {
   const cmp_id = requiredObjectId(req.companyId, "companyId");
   const userId = requiredObjectId(req.user?._id || req.user?.id, "userId");
   const request_id = normalizeRequestId(data.request_id ?? data.requestId);
+  const sale_type = normalizeSaleType(data.sale_type ?? data.saleType);
+  const godown_id = sale_type === "van_sale"
+    ? requiredObjectId(data.godownId ?? data.godown_id, "godownId")
+    : null;
 
   const party_id = requiredObjectId(data.partyId ?? data.party_id, "partyId");
   const series_id = requiredObjectId(
@@ -1038,9 +1092,14 @@ export async function createSale(data = {}, req = {}) {
     normalized,
     despatch_details,
     narration,
+    sale_type,
+    godown_id,
   });
+  let assignedVanGodownId = null;
   const existingSale = await Sale.findOne({ cmp_id, request_id }).lean();
   if (existingSale) {
+    // A committed request is safe to recover after a Van reassignment. It is
+    // verified by its immutable fingerprint and never posts stock again.
     return resolveExistingSaleReplay(existingSale, request_fingerprint);
   }
   const session = await mongoose.startSession();
@@ -1079,11 +1138,35 @@ export async function createSale(data = {}, req = {}) {
           "Price level does not belong to this company",
         );
 
+      // Re-read the allocation inside the posting transaction so a changed Van
+      // assignment cannot be used between the initial idempotency check and write.
+      if (sale_type === "van_sale") {
+        assignedVanGodownId = await resolveAssignedVanGodown({
+          userId,
+          cmpId: cmp_id,
+          owner: req.user?.owner || userId,
+          session,
+        });
+        if (String(godown_id) !== String(assignedVanGodownId)) {
+          throw createSaleValidationError("godownId must match the assigned Van Godown");
+        }
+      }
+
       /// check if the items and additional charges are valid
       const resolvedItems = await resolveSaleItemMasters(normalized.items, {
         cmpId: cmp_id,
         session,
       });
+      if (
+        assignedVanGodownId &&
+        resolvedItems.some(
+          (item) => String(item.godown_id) !== String(assignedVanGodownId),
+        )
+      ) {
+        throw createSaleValidationError(
+          "Every Van Sale item must use the assigned Van Godown",
+        );
+      }
       const resolvedCharges = await resolveSaleChargeMasters(
         normalized.additional_charges,
         { cmpId: cmp_id, session },
@@ -1100,8 +1183,8 @@ export async function createSale(data = {}, req = {}) {
       );
       const voucherIdentity = await issueVoucherIdentity({
         cmpId: cmp_id,
-        voucherType: "sales",
-        transactionType: "sale",
+        voucherType: sale_type === "van_sale" ? "vanSale" : "sales",
+        transactionType: sale_type === "van_sale" ? "van_sale" : "sale",
         seriesId: series_id,
         userId,
         session,
@@ -1114,6 +1197,8 @@ export async function createSale(data = {}, req = {}) {
             request_id,
             request_fingerprint,
             voucher_type: "sale",
+            sale_type,
+            godown_id,
             series_id,
             series_name: voucherIdentity.series.seriesName,
             voucher_number: voucherIdentity.voucherNumber,
@@ -1258,6 +1343,12 @@ export async function getSaleById(id, { cmp_id } = {}, req = {}) {
   const sale = await Sale.findOne(filter).lean();
   if (!sale) return null;
 
+  const vanGodown = sale.sale_type === "van_sale" && sale.godown_id
+    ? await Godown.findOne({ _id: sale.godown_id, cmp_id: sale.cmp_id })
+      .select("godown")
+      .lean()
+    : null;
+
   const outstanding = await Outstanding.findOne({
     cmp_id: sale.cmp_id,
     billId: String(sale._id),
@@ -1266,6 +1357,9 @@ export async function getSaleById(id, { cmp_id } = {}, req = {}) {
 
   return {
     ...sale,
+    // Keep the original document Godown visible even if the user's current
+    // Van allocation was reassigned after this Sale was posted.
+    godown_name: vanGodown?.godown ?? null,
     has_active_receipt_allocation: outstanding
       ? Boolean(await hasActiveReceiptAllocation({
         cmp_id: sale.cmp_id,
@@ -1279,7 +1373,7 @@ export async function findSaleByRequestId(requestId, { cmp_id } = {}, req = {}) 
   const request_id = normalizeRequestId(requestId);
   const filter = applyTransactionCreatorScope(req, { cmp_id, request_id });
   return Sale.findOne(filter)
-    .select("_id request_id voucher_number status created_at")
+    .select("_id request_id voucher_number status created_at sale_type godown_id")
     .lean();
 }
 
@@ -1306,6 +1400,10 @@ export async function verifySaleByRequestId(requestId, payload, { cmp_id } = {},
     if (normalizeRequestId(payload?.request_id ?? payload?.requestId) !== request_id) {
       return { outcome: "unverifiable", sale };
     }
+    const sale_type = normalizeSaleType(payload.sale_type ?? payload.saleType);
+    const godown_id = sale_type === "van_sale"
+      ? requiredObjectId(payload.godownId ?? payload.godown_id, "godownId")
+      : null;
     const candidateFingerprint = buildSaleRequestFingerprint({
       cmp_id: requiredObjectId(req.companyId, "companyId"),
       userId: requiredObjectId(req.user?._id || req.user?.id, "userId"),
@@ -1321,6 +1419,8 @@ export async function verifySaleByRequestId(requestId, payload, { cmp_id } = {},
         payload.despatchDetails ?? payload.despatch_details,
       ),
       narration: normalizedText(payload.narration),
+      sale_type,
+      godown_id,
     });
     return {
       outcome: storedFingerprint === candidateFingerprint ? "match" : "conflict",
@@ -1356,6 +1456,7 @@ export async function cancelSale(id, data = {}, req = {}) {
           409,
         );
       }
+      assertVanSaleEditAccess(existingSale);
 
       // This atomic state transition prevents two requests from restoring the
       // same stock or reversing the same ledger/monthly balance twice.

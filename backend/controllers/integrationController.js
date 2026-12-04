@@ -19,7 +19,7 @@ export const getTallyIntegrationInfo = async (req, res) => {
   try {
     const companyId = req.companyId;
 
-    const company = await Company.findById(companyId)
+    const company = await Company.findOne({ _id: companyId, owner: req.user.id })
       .select("+tally_api_key createdAt")
       .lean();
 
@@ -48,7 +48,7 @@ export const sendTallyIntegrationKeyEmail = async (req, res) => {
   try {
     const companyId = req.companyId;
 
-    const company = await Company.findById(companyId)
+    const company = await Company.findOne({ _id: companyId, owner: req.user.id })
       .select("name owner +tally_api_key")
       .lean();
 
