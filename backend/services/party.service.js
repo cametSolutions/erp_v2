@@ -13,6 +13,16 @@ import {
   resolveAdminOwnerId,
   resolveCurrentUserId,
 } from "../utils/authScope.js";
+import { getRequestedCompanyId, requireResolvedCompanyAccess } from "../utils/companyScope.js";
+
+async function requirePartyCompanyAccess(req, party) {
+  const companyId = String(party.cmp_id);
+  await requireResolvedCompanyAccess({ user: req.user, companyId });
+  const requestedCompanyId = getRequestedCompanyId(req);
+  if (requestedCompanyId && requestedCompanyId !== companyId) {
+    throw createHttpError("Party belongs to a different company", 400);
+  }
+}
 
 const PARTY_LIST_PROJECTION = {
   partyName: 1,
@@ -375,6 +385,9 @@ export async function getPartyById(id, req) {
     throw createHttpError("Party not found", 404);
   }
 
+  // A record ID alone must not grant access to another company of the same admin.
+  await requirePartyCompanyAccess(req, party);
+
   const cmpObjectId = new mongoose.Types.ObjectId(party.cmp_id);
   const totalsMap = await getOutstandingTotalsMap({
     owner,
@@ -398,6 +411,8 @@ export async function updateParty(id, data = {}, req) {
     throw createHttpError("Party not found", 404);
   }
 
+  await requirePartyCompanyAccess(req, existingParty);
+
   if (!data.partyName || !data.accountGroup) {
     throw createHttpError("Required fields are missing", 400);
   }
@@ -418,7 +433,7 @@ export async function updateParty(id, data = {}, req) {
       data?.subGroup === "" || data?.subGroup == null ? null : data.subGroup,
   };
 
-  return Party.findOneAndUpdate({ _id: id, Primary_user_id: owner }, updatePayload, {
+  return Party.findOneAndUpdate({ _id: id, Primary_user_id: owner, cmp_id: existingParty.cmp_id }, updatePayload, {
     returnDocument: "after",
     runValidators: true,
   });
@@ -436,6 +451,8 @@ export async function deleteParty(id, req) {
   if (!party) {
     throw createHttpError("Party not found", 404);
   }
+
+  await requirePartyCompanyAccess(req, party);
 
   const dependencyChecks = await Promise.all([
     SaleOrder.exists({ cmp_id: party.cmp_id, party_id: party._id }),
@@ -463,6 +480,7 @@ export async function deleteParty(id, req) {
   await Party.deleteOne({
     _id: party._id,
     Primary_user_id: owner,
+    cmp_id: party.cmp_id,
   });
 
   return party;

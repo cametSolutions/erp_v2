@@ -2,6 +2,8 @@ import { randomBytes } from "crypto";
 import mongoose from "mongoose";
 
 import Company from "../Model/CompanySchema.js";
+import UserCompanyConfig from "../Model/UserCompanyConfig.js";
+import { getRequestedCompanyId } from "../utils/companyScope.js";
 import Party from "../Model/partySchema.js";
 import Product from "../Model/ProductSchema.js";
 import Receipt from "../Model/Receipt.js";
@@ -169,7 +171,14 @@ export async function getCompanies(req) {
     return [];
   }
 
-  return Company.find({ owner: adminId }).select("name state").sort({ createdAt: -1 })
+  const filter = { owner: adminId };
+  if (user.role === "staff") {
+    const assignedIds = await UserCompanyConfig.find({ userId: user.id })
+      .distinct("companyId");
+    filter._id = { $in: assignedIds };
+  }
+
+  return Company.find(filter).select("name state").sort({ createdAt: -1 });
 }
 
 export async function updateCompany(id, data = {}, req) {
@@ -235,11 +244,31 @@ export async function deleteCompany(id, { owner } = {}) {
 }
 
 export async function getCompanyById(id, req) {
+  getRequestedCompanyId({
+    companyId: id,
+    params: req.params,
+    body: req.body,
+    query: req.query,
+    headers: req.headers,
+  });
   const adminId = getAdminOwnerId(req.user);
   const company = await Company.findOne({ _id: id, owner: adminId });
 
   if (!company) {
+    if (req.user?.role === "staff") {
+      throw createHttpError("Access denied for this company", 403);
+    }
     throw createHttpError("Company not found", 404);
+  }
+
+  if (req.user?.role === "staff") {
+    const allocation = await UserCompanyConfig.exists({
+      userId: req.user.id,
+      companyId: company._id,
+    });
+    if (!allocation) {
+      throw createHttpError("Access denied for this company", 403);
+    }
   }
 
   return company;

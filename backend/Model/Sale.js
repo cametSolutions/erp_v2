@@ -95,6 +95,23 @@ const SaleSchema = new Schema(
     request_fingerprint: { type: String, default: null },
 
     voucher_type: { type: String, default: "sale" },
+    // Both Sale subtypes remain Sale vouchers for posting and reporting.
+    sale_type: {
+      type: String,
+      enum: ["sale", "van_sale"],
+      default: "sale",
+      required: true,
+    },
+    // A Van Sale belongs to one van Godown. Normal Sales continue to allocate
+    // stock from their existing item-level Godown rows instead.
+    godown_id: {
+      type: Schema.Types.ObjectId,
+      ref: "Godown",
+      default: null,
+      required: function requiredGodownForVanSale() {
+        return this.sale_type === "van_sale";
+      },
+    },
     series_id: { type: Schema.Types.ObjectId, required: true },
     series_name: { type: String, required: true },
     voucher_number: { type: String, required: true },
@@ -152,11 +169,11 @@ SaleSchema.index(
   },
 );
 SaleSchema.index(
-  { cmp_id: 1, company_level_serial_number: 1 },
+  { cmp_id: 1, sale_type: 1, company_level_serial_number: 1 },
   { unique: true },
 );
 SaleSchema.index(
-  { cmp_id: 1, created_by: 1, user_level_serial_number: 1 },
+  { cmp_id: 1, sale_type: 1, created_by: 1, user_level_serial_number: 1 },
   { unique: true },
 );
 SaleSchema.index({ cmp_id: 1, party_id: 1, date: 1 });

@@ -5,6 +5,7 @@ import Product from "../../Model/ProductSchema.js";
 import PriceLevel from "../../Model/PriceLevel.js";
 import { Brand, Category, Godown, Subcategory } from "../../Model/ProductSubDetails.js";
 import User from "../../Model/UserSchema.js";
+import UserCompanyConfig from "../../Model/UserCompanyConfig.js";
 import { createTestCompany } from "../helpers/company.js";
 import { loginAndGetAuthContext } from "../helpers/user.js";
 
@@ -54,7 +55,7 @@ describe("GET /api/product/offline-master", () => {
   it("allows an owner's staff user to download the owner's company products", async () => {
     const context = await createContext();
     await Product.create(productData(context.scope, "Staff Product"));
-    await User.create({
+    const staff = await User.create({
       userName: "Product download staff",
       email: "product-download-staff@example.com",
       mobileNumber: "9000007002",
@@ -62,6 +63,7 @@ describe("GET /api/product/offline-master", () => {
       role: "staff",
       owner: context.user._id,
     });
+    await UserCompanyConfig.create({ userId: staff._id, companyId: context.companyId });
     const staffLogin = await request(app).post("/api/auth/Login").send({
       identifier: "product-download-staff@example.com",
       password: "Password123",

@@ -16,7 +16,8 @@ export const getPrintConfiguration = async (req, res) => {
 
 
   try {
-    const { cmp_id, voucher_type } = req.params;
+    const { voucher_type } = req.params;
+    const cmp_id = req.companyId;
 
     if (!mongoose.Types.ObjectId.isValid(cmp_id)) {
       return res.status(400).json({ message: "Invalid cmp_id" });
@@ -42,7 +43,8 @@ export const getPrintConfiguration = async (req, res) => {
 
 export const updatePrintConfiguration = async (req, res) => {
   try {
-    const { cmp_id, voucher_type } = req.params;
+    const { voucher_type } = req.params;
+    const cmp_id = req.companyId;
     const partialConfig = req.body;
 
     if (!mongoose.Types.ObjectId.isValid(cmp_id)) {

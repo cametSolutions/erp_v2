@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 
 import Company from "../Model/CompanySchema.js";
+import UserCompanyConfig from "../Model/UserCompanyConfig.js";
 
 function createHttpError(message, statusCode = 500) {
   const error = new Error(message);
@@ -33,17 +34,25 @@ export function resolveEffectiveOwnerId(req) {
 }
 
 export function getRequestedCompanyId(req) {
-  return (
-    req?.companyId ||
-    req?.params?.cmp_id ||
-    req?.params?.cmpId ||
-    req?.body?.cmp_id ||
-    req?.body?.cmpId ||
-    req?.query?.cmp_id ||
-    req?.query?.cmpId ||
-    req?.headers?.["x-company-id"] ||
-    null
-  );
+  const values = [
+    req?.companyId,
+    req?.params?.cmp_id,
+    req?.params?.cmpId,
+    req?.body?.cmp_id,
+    req?.body?.cmpId,
+    req?.query?.cmp_id,
+    req?.query?.cmpId,
+    req?.headers?.["x-company-id"],
+  ]
+    .filter((value) => value !== undefined && value !== null && value !== "")
+    .map((value) => String(value));
+
+  // A controller must never use a different client-supplied company than the one checked.
+  if (values.some((value) => value.toLowerCase() !== values[0].toLowerCase())) {
+    throw createHttpError("Conflicting company IDs", 400);
+  }
+
+  return values[0] || null;
 }
 
 export function resolveCompanyScope(req, options = {}) {
@@ -92,6 +101,16 @@ export async function requireResolvedCompanyAccess(req) {
 
   if (!company) {
     throw createHttpError("Access denied for this company", 403);
+  }
+
+  if (isStaffUser(req)) {
+    const allocation = await UserCompanyConfig.exists({
+      userId: req.user.id,
+      companyId: company._id,
+    });
+    if (!allocation) {
+      throw createHttpError("Access denied for this company", 403);
+    }
   }
 
   return {
