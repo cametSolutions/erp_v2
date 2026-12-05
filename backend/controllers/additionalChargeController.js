@@ -4,7 +4,7 @@ import { resolveAdminOwnerId } from "../utils/authScope.js";
 export const listAdditionalCharges = async (req, res) => {
   try {
     const owner = resolveAdminOwnerId(req);
-    const { cmp_id } = req.query;
+    const cmp_id = req.companyId;
 
     if (!cmp_id) {
       return res.status(400).json({ message: "cmp_id (company) is required" });

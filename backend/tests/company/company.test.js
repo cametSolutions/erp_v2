@@ -37,10 +37,11 @@ describe("Company routes", () => {
     });
     const voucherTypes = voucherDocs.map((doc) => doc.voucherType);
 
-    expect(voucherDocs).toHaveLength(3);
+    expect(voucherDocs).toHaveLength(4);
     expect(voucherTypes).toContain("saleOrder");
     expect(voucherTypes).toContain("receipt");
     expect(voucherTypes).toContain("sales");
+    expect(voucherTypes).toContain("vanSale");
 
     voucherDocs.forEach((voucherDoc) => {
       expect(Array.isArray(voucherDoc.series)).toBe(true);

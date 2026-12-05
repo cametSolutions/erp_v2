@@ -132,6 +132,7 @@ async function assertTimeline({ sale, party, expectedFinal }) {
   expectId(timeline.party_id, party._id);
   expect(timeline).toMatchObject({
     voucher_type: "sale",
+    sale_type: "sale",
     voucher_number: sale.voucher_number,
     party_name: party.partyName,
     status: "active",
@@ -1881,6 +1882,105 @@ describe("getVouchers", () => {
       to: "2026-09-30",
     });
     expect(voucherDates(explicitRange)).toEqual(["2026-09-21"]);
+  });
+
+  it("filters Sale subtypes before pagination and treats legacy timeline rows as normal Sales", async () => {
+    const { context } = await setupSaleContext();
+    const companyId = new mongoose.Types.ObjectId(context.company._id);
+    const ids = Array.from({ length: 5 }, () => new mongoose.Types.ObjectId());
+    await VoucherTimeline.collection.insertMany([
+      {
+        cmp_id: companyId,
+        voucher_type: "sale",
+        sale_type: "sale",
+        voucher_id: ids[0],
+        date: new Date("2026-10-01T00:00:00.000Z"),
+        voucher_number: "SALE-NORMAL",
+        amount: 10,
+        status: "active",
+      },
+      {
+        // This deliberately bypasses the schema to model pre-subtype rows.
+        cmp_id: companyId,
+        voucher_type: "sale",
+        voucher_id: ids[1],
+        date: new Date("2026-10-02T00:00:00.000Z"),
+        voucher_number: "SALE-LEGACY",
+        amount: 20,
+        status: "active",
+      },
+      {
+        cmp_id: companyId,
+        voucher_type: "sale",
+        sale_type: "van_sale",
+        voucher_id: ids[2],
+        date: new Date("2026-10-03T00:00:00.000Z"),
+        voucher_number: "VAN-NEWER",
+        amount: 30,
+        status: "active",
+      },
+      {
+        cmp_id: companyId,
+        voucher_type: "sale",
+        sale_type: "van_sale",
+        voucher_id: ids[3],
+        date: new Date("2026-10-04T00:00:00.000Z"),
+        voucher_number: "VAN-LATEST",
+        amount: 40,
+        status: "active",
+      },
+      {
+        cmp_id: companyId,
+        voucher_type: "receipt",
+        voucher_id: ids[4],
+        date: new Date("2026-10-05T00:00:00.000Z"),
+        voucher_number: "RECEIPT-ONE",
+        amount: 50,
+        status: "active",
+      },
+    ]);
+
+    const baseFilters = {
+      cmpId: String(context.company._id),
+      voucherType: "sale",
+    };
+    const adminRequest = {
+      user: { id: String(context.user._id), role: "admin" },
+    };
+    const vanPage = await getVouchers(
+      { ...baseFilters, sale_type: "van_sale", page: 1, limit: 1 },
+      adminRequest,
+    );
+    const normalSales = await getVouchers(
+      { ...baseFilters, sale_type: "sale", page: 1, limit: 10 },
+      adminRequest,
+    );
+    const mixedVanDaybook = await getVouchers(
+      {
+        cmpId: String(context.company._id),
+        voucherType: "sale,receipt",
+        sale_type: "van_sale",
+        page: 1,
+        limit: 10,
+      },
+      adminRequest,
+    );
+
+    expect(vanPage).toMatchObject({ count: 2, hasMore: true });
+    expect(vanPage.vouchers).toEqual([
+      expect.objectContaining({ voucher_number: "VAN-LATEST", voucher_type: "sale", sale_type: "van_sale" }),
+    ]);
+    expect(normalSales).toMatchObject({ count: 2, hasMore: false });
+    expect(normalSales.vouchers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ voucher_number: "SALE-NORMAL", sale_type: "sale" }),
+      expect.objectContaining({ voucher_number: "SALE-LEGACY", sale_type: "sale" }),
+    ]));
+    expect(mixedVanDaybook).toMatchObject({ count: 3, hasMore: false });
+    expect(mixedVanDaybook.vouchers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ voucher_number: "VAN-NEWER", sale_type: "van_sale" }),
+      expect.objectContaining({ voucher_number: "VAN-LATEST", sale_type: "van_sale" }),
+      expect.objectContaining({ voucher_number: "RECEIPT-ONE", voucher_type: "receipt" }),
+    ]));
   });
 
   it("serializes pending, accepted, and missing Tally states without deriving them from business status", async () => {

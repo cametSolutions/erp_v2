@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import Company from "../Model/CompanySchema.js";
+import UserCompanyConfig from "../Model/UserCompanyConfig.js";
 import {
   isStaffUser,
   resolveAdminOwnerId,
@@ -30,7 +31,15 @@ export async function getAccessibleCompanyIds(req) {
   const adminOwnerId = resolveAdminOwnerId(req);
   if (!adminOwnerId) return [];
 
-  return Company.find({ owner: adminOwnerId }).distinct("_id");
+  const filter = { owner: adminOwnerId };
+  if (isStaffUser(req)) {
+    if (!resolveCurrentUserId(req) || !req.user.owner) return [];
+    const assignedIds = await UserCompanyConfig.find({ userId: req.user.id })
+      .distinct("companyId");
+    filter._id = { $in: assignedIds };
+  }
+
+  return Company.find(filter).distinct("_id");
 }
 
 export { isStaffUser, resolveAdminOwnerId, resolveCurrentUserId };

@@ -53,14 +53,14 @@ async function createAuthenticatedCompany(userOverrides = {}) {
 }
 
 describe("Tax classification routes", () => {
-  it("creates an On Value classification and does not trust request ownership", async () => {
+  it("creates an On Value classification with a matching company ID and ignores client ownership", async () => {
     const { token, companyId } = await createAuthenticatedCompany();
     const response = await request(app)
       .post(`/api/tax-classifications?cmp_id=${companyId}`)
       .set("Authorization", `Bearer ${token}`)
       .send({
         ...onValuePayload(),
-        cmp_id: "000000000000000000000000",
+        cmp_id: companyId,
         Primary_user_id: "000000000000000000000000",
       });
 
@@ -68,6 +68,33 @@ describe("Tax classification routes", () => {
     expect(response.body.data.hsn_code).toBe("8471");
     expect(response.body.data.rate_slabs).toEqual([]);
     expect(response.body.data.cmp_id).toBe(companyId);
+  });
+
+  it("rejects conflicting body company IDs before creating or updating a classification", async () => {
+    const { token, companyId } = await createAuthenticatedCompany();
+    const otherCompanyId = "000000000000000000000000";
+    const conflictingCreate = await request(app)
+      .post(`/api/tax-classifications?cmp_id=${companyId}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send(onValuePayload({ cmp_id: otherCompanyId }));
+    expect(conflictingCreate.status).toBe(400);
+    expect(conflictingCreate.body.message).toBe("Conflicting company IDs");
+    expect(await TaxClassification.countDocuments({ cmp_id: companyId })).toBe(0);
+
+    const created = await request(app)
+      .post(`/api/tax-classifications?cmp_id=${companyId}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send(onValuePayload());
+    expect(created.status).toBe(201);
+
+    const conflictingUpdate = await request(app)
+      .put(`/api/tax-classifications/${created.body.data._id}?cmp_id=${companyId}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ description: "Wrong update", cmpId: otherCompanyId });
+    expect(conflictingUpdate.status).toBe(400);
+    expect(conflictingUpdate.body.message).toBe("Conflicting company IDs");
+    expect((await TaxClassification.findById(created.body.data._id).lean()).description)
+      .toBe("Computers and related equipment");
   });
 
   it("creates an On Item Rate classification with adjacent slabs", async () => {

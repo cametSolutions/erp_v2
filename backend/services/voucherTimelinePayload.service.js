@@ -1,5 +1,10 @@
 import { TALLY_STATUS } from "../constants/tallyStatus.js";
 
+function getTimelineSaleType(doc = {}) {
+  if (doc.voucher_type !== "sale") return undefined;
+  return doc.sale_type === "van_sale" ? "van_sale" : "sale";
+}
+
 export function buildVoucherTimelinePayload(doc = {}, overrides = {}) {
   return {
     cmp_id: doc.cmp_id,
@@ -18,6 +23,7 @@ export function buildVoucherTimelinePayload(doc = {}, overrides = {}) {
     status: overrides.status ?? doc.status ?? null,
     tally_status:
       overrides.tally_status ?? doc.tally_ref?.tally_status ?? TALLY_STATUS.PENDING,
+    ...(getTimelineSaleType(doc) ? { sale_type: getTimelineSaleType(doc) } : {}),
     ...overrides,
   };
 }

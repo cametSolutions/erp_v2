@@ -49,6 +49,33 @@ const productPayload = (overrides = {}) => ({
 });
 
 describe("Manual Product creation", () => {
+  it("rejects conflicting body company IDs before creating or updating a product", async () => {
+    const { token, companyId } = await createContext();
+    const otherCompanyId = "000000000000000000000000";
+    const authorized = await request(app)
+      .post(`/api/product?cmp_id=${companyId}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send(productPayload({ cmp_id: companyId, Primary_user_id: otherCompanyId }));
+    expect(authorized.status).toBe(201);
+    expect(authorized.body.cmp_id).toBe(companyId);
+
+    const conflictingCreate = await request(app)
+      .post(`/api/product?cmp_id=${companyId}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send(productPayload({ product_name: "Wrong company", cmp_id: otherCompanyId }));
+    expect(conflictingCreate.status).toBe(400);
+    expect(conflictingCreate.body.message).toBe("Conflicting company IDs");
+    expect(await Product.countDocuments({ cmp_id: companyId })).toBe(1);
+
+    const conflictingUpdate = await request(app)
+      .put(`/api/product/${authorized.body._id}?cmp_id=${companyId}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send(productPayload({ product_name: "Wrong update", cmpId: otherCompanyId }));
+    expect(conflictingUpdate.status).toBe(400);
+    expect(conflictingUpdate.body.message).toBe("Conflicting company IDs");
+    expect((await Product.findById(authorized.body._id).lean()).product_name).toBe("Manual computer");
+  });
+
   it("creates a product with an HSN tax snapshot and a zero-stock placeholder row", async () => {
     const { token, companyId } = await createContext();
     const response = await request(app)

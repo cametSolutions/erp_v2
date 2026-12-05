@@ -79,6 +79,12 @@ function resolveVoucherTypes(voucherType) {
     .filter(Boolean);
 }
 
+function resolveSaleTypeFilter(value) {
+  if (!value) return null;
+  if (value === "sale" || value === "van_sale") return value;
+  throw createHttpError("Invalid sale_type", 400);
+}
+
 function parsePositiveInteger(value, fallback) {
   const parsed = Number.parseInt(value, 10);
   if (!Number.isFinite(parsed) || parsed <= 0) {
@@ -241,7 +247,18 @@ export async function getVoucherTotalsSummary({ cmpId, date }, req) {
 }
 
 export async function getVouchers(filters = {}, req) {
-  const { from, to, voucherType, status, page, limit, cmpId, createdBy } = filters;
+  const {
+    from,
+    to,
+    voucherType,
+    sale_type,
+    saleType,
+    status,
+    page,
+    limit,
+    cmpId,
+    createdBy,
+  } = filters;
 
   if (!cmpId) {
     throw createHttpError("cmpId is required", 400);
@@ -249,6 +266,7 @@ export async function getVouchers(filters = {}, req) {
 
   const { fromDate, toDate } = resolveDateRange(from, to);
   const voucherTypes = resolveVoucherTypes(voucherType);
+  const saleTypeFilter = resolveSaleTypeFilter(sale_type ?? saleType);
   const currentPage = parsePositiveInteger(page, 1);
   const pageSize = parsePositiveInteger(limit, 20);
   const timelineFilter = { cmp_id: cmpId };
@@ -262,6 +280,33 @@ export async function getVouchers(filters = {}, req) {
 
   if (!voucherTypes.includes("all")) {
     timelineFilter.voucher_type = { $in: voucherTypes };
+  }
+
+  if (saleTypeFilter) {
+    // Subtype filtering applies only to Sale rows. Legacy timeline rows without
+    // the new field are normal Sales and remain visible for `sale`.
+    const saleSubtypeFilter = {
+      voucher_type: "sale",
+      sale_type:
+        saleTypeFilter === "sale"
+          ? { $in: ["sale", null] }
+          : "van_sale",
+    };
+    const nonSaleVoucherTypes = voucherTypes.filter(
+      (voucherType) => voucherType !== "sale",
+    );
+
+    if (voucherType && nonSaleVoucherTypes.length > 0) {
+      // A Daybook selection can include one Sale subtype plus Receipt and/or
+      // Sale Order. Keep those non-Sale rows while narrowing only Sale rows.
+      delete timelineFilter.voucher_type;
+      timelineFilter.$or = [
+        { voucher_type: { $in: nonSaleVoucherTypes } },
+        saleSubtypeFilter,
+      ];
+    } else {
+      Object.assign(timelineFilter, saleSubtypeFilter);
+    }
   }
 
   if (status) {
@@ -291,6 +336,7 @@ export async function getVouchers(filters = {}, req) {
     VoucherTimeline.find(timelineFilter, {
       voucher_id: 1,
       voucher_type: 1,
+      sale_type: 1,
       date: 1,
       voucher_number: 1,
       party_name: 1,
@@ -307,6 +353,9 @@ export async function getVouchers(filters = {}, req) {
   const vouchers = timelineRows.map((doc) => ({
     _id: doc.voucher_id,
     voucher_type: doc.voucher_type,
+    ...(doc.voucher_type === "sale"
+      ? { sale_type: doc.sale_type === "van_sale" ? "van_sale" : "sale" }
+      : {}),
     date: doc.date,
     voucher_number: doc.voucher_number,
     party_name: doc.party_name || null,
